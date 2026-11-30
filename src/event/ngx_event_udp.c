@@ -492,6 +492,8 @@ ngx_udp_shared_recv(ngx_connection_t *c, u_char *buf, size_t size)
     c->buffer->udp_tos_set = b->udp_tos_set;
     c->buffer->sfc_udp_dscp = b->sfc_udp_dscp;
     c->buffer->sfc_udp_dscp_set = b->sfc_udp_dscp_set;
+    c->buffer->sfc_udp_mark = b->sfc_udp_mark;
+    c->buffer->sfc_udp_mark_set = b->sfc_udp_mark_set;
 
     return n;
 }

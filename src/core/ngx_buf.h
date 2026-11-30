@@ -30,8 +30,10 @@ struct ngx_buf_s {
     ngx_buf_t       *shadow;
     u_char           udp_tos;
     u_char           sfc_udp_dscp;
+    uint32_t         sfc_udp_mark;
     unsigned         udp_tos_set:1;
     unsigned         sfc_udp_dscp_set:1;
+    unsigned         sfc_udp_mark_set:1;
 
 
     /* the buf's content could be changed */

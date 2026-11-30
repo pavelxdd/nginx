@@ -13,7 +13,7 @@
 static ngx_chain_t *ngx_udp_output_chain_to_iovec(ngx_iovec_t *vec,
     ngx_chain_t *in, ngx_log_t *log);
 static ssize_t ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec,
-    ngx_buf_t *packet);
+    ngx_buf_t *dscp, ngx_buf_t *mark);
 
 
 ngx_chain_t *
@@ -22,7 +22,7 @@ ngx_udp_unix_sendmsg_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
     ssize_t        n;
     off_t          send;
     ngx_chain_t   *cl, *part;
-    ngx_buf_t     *packet;
+    ngx_buf_t     *dscp, *mark;
     ngx_event_t   *wev;
     ngx_iovec_t    vec;
     struct iovec   iovs[NGX_IOVS_PREALLOCATE];
@@ -90,15 +90,21 @@ ngx_udp_unix_sendmsg_chain(ngx_connection_t *c, ngx_chain_t *in, off_t limit)
 
         send += vec.size;
 
-        packet = NULL;
+        dscp = NULL;
+        mark = NULL;
         for (part = in; part != cl; part = part->next) {
-            if (part->buf->sfc_udp_dscp_set) {
-                packet = part->buf;
+            if (dscp == NULL && part->buf->sfc_udp_dscp_set) {
+                dscp = part->buf;
+            }
+            if (mark == NULL && part->buf->sfc_udp_mark_set) {
+                mark = part->buf;
+            }
+            if (dscp && mark) {
                 break;
             }
         }
 
-        n = ngx_sendmsg_vec(c, &vec, packet);
+        n = ngx_sendmsg_vec(c, &vec, dscp, mark);
 
         if (n == NGX_ERROR) {
             return NGX_CHAIN_ERROR;
@@ -233,7 +239,8 @@ ngx_udp_output_chain_to_iovec(ngx_iovec_t *vec, ngx_chain_t *in, ngx_log_t *log)
 
 
 static ssize_t
-ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec, ngx_buf_t *packet)
+ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec, ngx_buf_t *dscp,
+    ngx_buf_t *mark)
 {
     struct msghdr    msg;
 
@@ -242,7 +249,8 @@ ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec, ngx_buf_t *packet)
     int              tos;
     size_t           address_len;
     u_char           msg_control[CMSG_SPACE(sizeof(ngx_addrinfo_t))
-                                 + CMSG_SPACE(sizeof(int))];
+                                 + CMSG_SPACE(sizeof(int))
+                                 + CMSG_SPACE(sizeof(uint32_t))];
 #endif
 
     ngx_memzero(&msg, sizeof(struct msghdr));
@@ -267,11 +275,13 @@ ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec, ngx_buf_t *packet)
         msg.msg_controllen = ngx_set_srcaddr_cmsg(cmsg, c->local_sockaddr);
     }
 
-    if (packet && ngx_connection_local_sockaddr(c, NULL, 0) != NGX_OK) {
+    if ((dscp || mark)
+        && ngx_connection_local_sockaddr(c, NULL, 0) != NGX_OK)
+    {
         return NGX_ERROR;
     }
 
-    if (packet
+    if (dscp
         && (c->local_sockaddr->sa_family == AF_INET
 #if (NGX_HAVE_INET6)
             || c->local_sockaddr->sa_family == AF_INET6
@@ -292,9 +302,29 @@ ngx_sendmsg_vec(ngx_connection_t *c, ngx_iovec_t *vec, ngx_buf_t *packet)
         }
 #endif
         cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-        tos = packet->sfc_udp_dscp << 2;
+        tos = dscp->sfc_udp_dscp << 2;
         ngx_memcpy(CMSG_DATA(cmsg), &tos, sizeof(int));
     }
+
+#if (NGX_LINUX)
+    if (mark
+        && (c->local_sockaddr->sa_family == AF_INET
+#if (NGX_HAVE_INET6)
+            || c->local_sockaddr->sa_family == AF_INET6
+#endif
+           ))
+    {
+        address_len = msg.msg_controllen;
+        msg.msg_control = msg_control;
+        msg.msg_controllen = address_len + CMSG_SPACE(sizeof(uint32_t));
+        cmsg = (struct cmsghdr *) (msg_control + address_len);
+        ngx_memzero(cmsg, CMSG_SPACE(sizeof(uint32_t)));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SO_MARK;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(uint32_t));
+        ngx_memcpy(CMSG_DATA(cmsg), &mark->sfc_udp_mark, sizeof(uint32_t));
+    }
+#endif
 #endif
 
     return ngx_sendmsg(c, &msg, 0);
